@@ -86,6 +86,10 @@ function getCPI(dateStr) {
 
 // === PERSIST STATE ===
 var STORAGE_KEY = 'sp500analyzer_state';
+// The unit the holding period is typed in. It has to be set here, before the start-up
+// block below restores saved settings and runs the first analysis. Set any later, the
+// first analysis runs without a unit and a restored unit is overwritten right after.
+var currentUnit = 'years';
 
 function saveState() {
   try {
@@ -133,7 +137,7 @@ function restoreState() {
 })();
 
 // === ANALYSIS ENGINE ===
-var currentUnit = 'years';
+// (currentUnit is set near the top, above the start-up block, so the first analysis can use it.)
 
 function getCalendarDays() {
   var val = parseFloat(document.getElementById('daysInput').value);
