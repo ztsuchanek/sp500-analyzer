@@ -699,6 +699,169 @@ window.addEventListener('resize', function() {
     });
   }
 });
+// === REFRESH DATA: load the latest data files from this project's GitHub repo ===
+// The weekly job on GitHub keeps data/ current. This lets an older copy of the page
+// catch up without being rebuilt. Nothing is saved: reopening the page brings back
+// the data it was built with.
+// This address must match the repo owner, repo name and branch.
+var REFRESH_BASE_URL = 'https://raw.githubusercontent.com/ztsuchanek/sp500-analyzer/master/data/';
+var REFRESH_TIMEOUT_MS = 20000;
+
+// An error for the case where GitHub answered, but not with usable data
+// (as opposed to no answer at all, which is a connection problem).
+function refreshDataError(message) {
+  var err = new Error(message);
+  err.fromGitHub = true;
+  return err;
+}
+
+function fetchDataFile(name, signal) {
+  return fetch(REFRESH_BASE_URL + name, signal ? { signal: signal } : undefined).then(function(r) {
+    if (!r.ok) throw refreshDataError(name + ' HTTP ' + r.status);
+    return r.json().catch(function(e) {
+      if (e && e.name === 'SyntaxError') throw refreshDataError(name + ' is not valid JSON');
+      throw e;
+    });
+  });
+}
+
+// Keeps positive numbers only, like the CPI parsing at page load, and only keys shaped like 2026-01.
+function parseCpiData(raw) {
+  var lookup = {};
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return lookup;
+  var keys = Object.keys(raw);
+  for (var i = 0; i < keys.length; i++) {
+    var v = raw[keys[i]];
+    if (/^\d{4}-\d{2}$/.test(keys[i]) && typeof v === 'number' && !isNaN(v) && v > 0) lookup[keys[i]] = v;
+  }
+  return lookup;
+}
+
+function lastCpiMonth(lookup) {
+  var keys = Object.keys(lookup), last = '';
+  for (var i = 0; i < keys.length; i++) if (keys[i] > last) last = keys[i];
+  return last;
+}
+
+function sameSeries(a, b) {
+  if (a.length !== b.length) return false;
+  for (var i = 0; i < a.length; i++) {
+    if (a[i].epochDay !== b[i].epochDay || a[i].close !== b[i].close) return false;
+  }
+  return true;
+}
+
+function sameCpi(a, b) {
+  var ka = Object.keys(a);
+  if (ka.length !== Object.keys(b).length) return false;
+  for (var i = 0; i < ka.length; i++) if (a[ka[i]] !== b[ka[i]]) return false;
+  return true;
+}
+
+// A fetched series is trusted only when it covers the same history as the page's own:
+// it starts no later and has not lost more than a sliver of its days.
+function coversHistory(fetched, current) {
+  return fetched.length > 0 &&
+    fetched[0].epochDay <= current[0].epochDay &&
+    fetched.length >= Math.floor(current.length * 0.99);
+}
+
+// Same sentence as the one written at page load (see "Header description" above).
+function updateHeaderDesc() {
+  var first = SP_PRICE[0], last = SP_PRICE[SP_PRICE.length - 1];
+  var years = Math.round((last.ts - first.ts) / (365.25 * 86400000));
+  document.getElementById('headerDesc').textContent =
+    'Pick any holding period and see how every possible S&P 500 investment performed across ' +
+    SP_PRICE.length.toLocaleString() + ' historical scenarios and ' + years + ' years of market history, ' +
+    'from ' + fmtDate(first.date) + ' through ' + fmtDate(last.date) + '. ' +
+    'Include dividends or adjust for inflation to compare real and nominal returns. ' +
+    'Every scenario shown is a real historical outcome.';
+}
+
+function setRefreshStatus(kind, text) {
+  var status = document.getElementById('refreshStatus');
+  status.className = 'refresh-status' + (kind ? ' ' + kind : '');
+  status.textContent = text;
+}
+
+function refreshData() {
+  var btn = document.getElementById('refreshBtn');
+  if (btn.disabled) return; // a refresh is already running
+  btn.disabled = true;
+  btn.innerHTML = '<span class="spinner"></span> Refreshing...';
+  setRefreshStatus('', 'Getting the latest data from GitHub...');
+
+  // Give up after a while so a stalled connection cannot leave the button stuck.
+  var controller = (typeof AbortController === 'function') ? new AbortController() : null;
+  var timer = controller ? setTimeout(function() { controller.abort(); }, REFRESH_TIMEOUT_MS) : null;
+  var signal = controller ? controller.signal : null;
+
+  Promise.all([
+    fetchDataFile('sp500_price.json', signal),
+    fetchDataFile('sp500_tr.json', signal),
+    fetchDataFile('cpi.json', signal)
+  ]).then(function(results) {
+    var newPrice = Array.isArray(results[0]) ? parseRawData(results[0]) : [];
+    var newTr = Array.isArray(results[1]) ? parseRawData(results[1]) : [];
+    var newCpi = parseCpiData(results[2]);
+    if (!coversHistory(newPrice, SP_PRICE) || !coversHistory(newTr, SP_TR) ||
+        Object.keys(newCpi).length < Math.floor(Object.keys(CPI_LOOKUP).length * 0.99)) {
+      throw refreshDataError('the data files on GitHub are not in the expected form');
+    }
+
+    // Each series is taken from GitHub unless the page's own copy runs later
+    // (a page built from newer data than GitHub has keeps what it has).
+    var pageLastDay = SP_PRICE[SP_PRICE.length - 1].epochDay;
+    var takePrice = newPrice[newPrice.length - 1].epochDay >= pageLastDay;
+    var takeTr = newTr[newTr.length - 1].epochDay >= SP_TR[SP_TR.length - 1].epochDay;
+    var takeCpi = lastCpiMonth(newCpi) >= lastCpiMonth(CPI_LOOKUP);
+
+    var newDays = 0;
+    if (takePrice) {
+      for (var i = newPrice.length - 1; i >= 0 && newPrice[i].epochDay > pageLastDay; i--) newDays++;
+    }
+    var priceChanged = takePrice && !sameSeries(SP_PRICE, newPrice);
+    var trChanged = takeTr && !sameSeries(SP_TR, newTr);
+    var cpiChanged = takeCpi && !sameCpi(CPI_LOOKUP, newCpi);
+
+    if (priceChanged || trChanged || cpiChanged) {
+      // Replace rather than append, so the page ends up exactly like one freshly
+      // built from these files, including any corrections to earlier days.
+      if (priceChanged) SP_PRICE = newPrice;
+      if (trChanged) SP_TR = newTr;
+      if (cpiChanged) CPI_LOOKUP = newCpi;
+      updateHeaderDesc();
+      runAnalysis();
+      if (getCalendarDays() < 1) {
+        // No holding period is entered, so nothing was recomputed:
+        // do not leave results from the old data on screen.
+        document.getElementById('results').classList.remove('visible');
+        _lastReturns = null;
+      }
+    }
+
+    var through = fmtDate(SP_PRICE[SP_PRICE.length - 1].date);
+    if (newDays > 0) {
+      setRefreshStatus('success', 'Updated through ' + through + ' (' + newDays.toLocaleString() +
+        (newDays === 1 ? ' new trading day).' : ' new trading days).'));
+    } else if (priceChanged || trChanged || cpiChanged) {
+      setRefreshStatus('success', 'Updated to match GitHub. Data runs through ' + through + '.');
+    } else if (!takePrice || !takeTr || !takeCpi) {
+      setRefreshStatus('success', 'This page already has newer data than GitHub (through ' + through + ').');
+    } else {
+      setRefreshStatus('success', 'Already up to date through ' + through + '. New data is added on Saturdays.');
+    }
+  }).catch(function(err) {
+    if (window.console && console.warn) console.warn('Refresh Data failed:', err);
+    setRefreshStatus('error', (err && err.fromGitHub)
+      ? 'GitHub did not return usable data. Nothing was changed.'
+      : 'Could not reach GitHub. Check your connection and try again.');
+  }).finally(function() {
+    if (timer) clearTimeout(timer);
+    btn.disabled = false;
+    btn.innerHTML = '&#8635; Refresh Data';
+  });
+}
 </script>
 </body>
 </html>
