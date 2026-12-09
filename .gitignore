@@ -1,7 +1,13 @@
-# Other projects in this folder
-retirement-planner.html
-project-library.html
-energy-analytics/
+# Kept out of GitHub: secrets, environments, caches, logs
+.env
+.env.*
+!.env.example
+venv/
+.venv/
+__pycache__/
+*.pyc
+*.log
+nul
 
 # Claude Code
 .claude/
@@ -9,8 +15,3 @@ energy-analytics/
 # OS files
 .DS_Store
 Thumbs.db
-
-# Python
-__pycache__/
-*.pyc
-.venv/
