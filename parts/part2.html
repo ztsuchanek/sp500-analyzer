@@ -64,11 +64,25 @@ function fmtDate(dateStr) {
 }
 
 // === CPI HELPER ===
+// The newest month that has a CPI figure, worked out once for each set of CPI data.
+var _newestCpiMonth = '', _newestCpiMonthFor = null;
+function newestCpiMonth() {
+  if (_newestCpiMonthFor !== CPI_LOOKUP) {
+    var keys = Object.keys(CPI_LOOKUP), newest = '';
+    for (var i = 0; i < keys.length; i++) if (keys[i] > newest) newest = keys[i];
+    _newestCpiMonth = newest;
+    _newestCpiMonthFor = CPI_LOOKUP;
+  }
+  return _newestCpiMonth;
+}
+
 function getCPI(dateStr) {
   // dateStr is "YYYY-MM-DD", we need "YYYY-MM"
   var key = dateStr.substring(0, 7);
   if (CPI_LOOKUP[key]) return CPI_LOOKUP[key];
-  // Try adjacent months if exact month missing
+  // A month after the newest CPI figure has no figure yet. Do not borrow an older one.
+  if (key > newestCpiMonth()) return null;
+  // A gap inside the data (one month was never published): use the month next to it.
   var parts = key.split('-');
   var y = parseInt(parts[0]), m = parseInt(parts[1]);
   // Try previous month
@@ -161,6 +175,7 @@ function runAnalysis() {
 
   var calendarMs = days * 86400000;
   var scenarios = [];
+  var skippedNoCpi = 0; // scenarios left out because CPI data does not cover them
 
   for (var i = 0; i < SP_DATA.length; i++) {
     var targetTs = SP_DATA[i].ts + calendarMs;
@@ -200,6 +215,12 @@ function runAnalysis() {
         var nominalFactor = endPrice / startPrice;
         var realFactor = nominalFactor * (startCPI / endCPI);
         ret = (realFactor - 1) * 100;
+      } else {
+        // No CPI figure for the start or the end date (CPI comes out a few weeks after
+        // each month ends). Leave the scenario out rather than count its unadjusted
+        // return as an inflation-adjusted one.
+        skippedNoCpi++;
+        continue;
       }
     }
 
@@ -220,19 +241,20 @@ function runAnalysis() {
   if (scenarios.length === 0) {
     var years = (days / 365.25).toFixed(1);
     document.getElementById('warningTitle').textContent = 'Insufficient Data';
-    document.getElementById('warningText').textContent =
-      'No valid scenarios found for a ' + years + '-year holding period. ' +
-      'The dataset spans ~97 years (1928\u20132026), so holding periods must be shorter than the full range. Try a shorter period.';
+    document.getElementById('warningText').textContent = skippedNoCpi > 0
+      ? 'No scenarios for this holding period have inflation data yet. Turn off "Adjust for Inflation" to see them.'
+      : 'No valid scenarios found for a ' + years + '-year holding period. ' +
+        'The dataset spans ~97 years (1928\u20132026), so holding periods must be shorter than the full range. Try a shorter period.';
     document.getElementById('warningCard').classList.add('visible');
     document.getElementById('results').classList.remove('visible');
     _lastReturns = null;
     return;
   }
-  displayResults(scenarios, days);
+  displayResults(scenarios, days, skippedNoCpi);
 }
 
 // === DISPLAY ===
-function displayResults(scenarios, days) {
+function displayResults(scenarios, days, skippedNoCpi) {
   var resultsEl = document.getElementById('results');
   resultsEl.classList.add('visible');
 
@@ -270,8 +292,12 @@ function displayResults(scenarios, days) {
   else if (useInflation) suffix = ' (Inflation-Adjusted)';
   else suffix = ' (Price Only)';
   document.getElementById('resultsTitle').textContent = periodLabel + ' Holding Period Analysis' + suffix;
-  document.getElementById('scenarioCount').textContent =
-    n.toLocaleString() + ' scenarios analyzed (' + fmtDate(scenarios[0].startDate) + ' \u2013 ' + fmtDate(scenarios[scenarios.length-1].endDate) + ')';
+  var countText = n.toLocaleString() + ' scenarios analyzed (' + fmtDate(scenarios[0].startDate) + ' \u2013 ' + fmtDate(scenarios[scenarios.length-1].endDate) + ')';
+  if (skippedNoCpi > 0) {
+    countText += '. ' + skippedNoCpi.toLocaleString() + (skippedNoCpi === 1 ? ' scenario' : ' scenarios') +
+      ' left out (no inflation data for their dates yet).';
+  }
+  document.getElementById('scenarioCount').textContent = countText;
 
   function fmt(v) { return (v >= 0 ? '+' : '') + v.toLocaleString(undefined, {minimumFractionDigits:2, maximumFractionDigits:2}) + '%'; }
   function fmtNoPlus(v) { return v.toLocaleString(undefined, {minimumFractionDigits:2, maximumFractionDigits:2}) + '%'; }
