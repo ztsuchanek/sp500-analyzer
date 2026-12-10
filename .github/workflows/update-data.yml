@@ -2,7 +2,7 @@ name: Update S&P 500 Data
 
 on:
   schedule:
-    # Every Saturday at 10:00 UTC (5:00 AM ET) — after Friday market close
+    # Every Saturday at 10:00 UTC (early morning in New York), after Friday's market close
     - cron: '0 10 * * 6'
   workflow_dispatch:
     # Manual trigger from GitHub Actions tab
@@ -29,26 +29,31 @@ jobs:
 
       - name: Run update script
         env:
+          # Both keys are optional. Without them CPI comes from the BLS public API.
           FRED_API_KEY: ${{ secrets.FRED_API_KEY }}
+          BLS_API_KEY: ${{ secrets.BLS_API_KEY }}
         run: |
           python scripts/update_data.py || EXIT_CODE=$?
-          # Exit code 2 = no new data (not an error)
-          if [ "${EXIT_CODE:-0}" -eq 2 ]; then
-            echo "No new data found. Skipping commit."
-            echo "DATA_CHANGED=false" >> $GITHUB_ENV
-          elif [ "${EXIT_CODE:-0}" -ne 0 ]; then
+          EXIT_CODE=${EXIT_CODE:-0}
+          # 0 = new data saved, 10 = nothing new, 3 = finished but something needs attention.
+          # Anything else means the script crashed or could not start.
+          if [ "${EXIT_CODE}" -eq 3 ]; then
+            echo "NEEDS_ATTENTION=true" >> $GITHUB_ENV
+          elif [ "${EXIT_CODE}" -ne 0 ] && [ "${EXIT_CODE}" -ne 10 ]; then
             echo "Script failed with exit code ${EXIT_CODE}"
             exit ${EXIT_CODE}
-          else
-            echo "DATA_CHANGED=true" >> $GITHUB_ENV
           fi
 
-      - name: Commit and push if data changed
-        if: env.DATA_CHANGED == 'true'
+      - name: Commit and push if files changed
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
           git add data/ sp500-analyzer.html
+
+          if git diff --cached --quiet; then
+            echo "Nothing changed. Skipping commit."
+            exit 0
+          fi
 
           # Build commit message with date range
           LAST_DATE=$(python -c "
@@ -67,3 +72,11 @@ jobs:
           Co-Authored-By: Claude Opus 4.6 <noreply@anthropic.com>"
 
           git push
+
+      # Runs after the commit, so good data is saved even when something else went wrong.
+      - name: Fail the run if something needs attention
+        if: env.NEEDS_ATTENTION == 'true'
+        run: |
+          echo "The update finished and saved what it could, but something needs attention."
+          echo "See the 'Run update script' step above, or the summary of this run."
+          exit 1
