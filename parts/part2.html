@@ -137,15 +137,7 @@ function restoreState() {
 
 // #26 Header description with integrated stats
 (function() {
-  var first = SP_PRICE[0], last = SP_PRICE[SP_PRICE.length-1];
-  var cpiCount = Object.keys(CPI_LOOKUP).length;
-  var years = Math.round((last.ts - first.ts) / (365.25 * 86400000));
-  var desc = 'Pick any holding period and see how every possible S&P 500 investment performed across ' +
-    SP_PRICE.length.toLocaleString() + ' historical scenarios and ' + years + ' years of market history, ' +
-    'from ' + fmtDate(first.date) + ' through ' + fmtDate(last.date) + '. ' +
-    'Include dividends or adjust for inflation to compare real and nominal returns. ' +
-    'Every scenario shown is a real historical outcome.';
-  document.getElementById('headerDesc').textContent = desc;
+  updateHeaderDesc(); // defined near the end of this script; also used after a data refresh
   restoreState();
   runAnalysis();
 })();
@@ -171,7 +163,15 @@ function runAnalysis() {
   document.getElementById('warningCard').classList.remove('visible');
 
   var days = getCalendarDays();
-  if (!days || days < 1 || SP_DATA.length === 0) return;
+  if (!days || days < 1 || SP_DATA.length === 0) {
+    // Nothing to analyze. Say so instead of leaving the last results on screen.
+    document.getElementById('warningTitle').textContent = 'Enter a Holding Period';
+    document.getElementById('warningText').textContent = 'Type a number above (at least 1 day) to see results.';
+    document.getElementById('warningCard').classList.add('visible');
+    document.getElementById('results').classList.remove('visible');
+    _lastReturns = null;
+    return;
+  }
 
   var calendarMs = days * 86400000;
   var scenarios = [];
@@ -190,7 +190,10 @@ function runAnalysis() {
     }
 
     var endIdx = lo;
-    if (lo > 0 && lo < SP_DATA.length) {
+    // Take the earlier trading day when it is closer to the target date, but never the
+    // start day itself. (Friday plus 1 day ends on Monday. It used to be thrown away,
+    // which dropped every Friday start from 1-day results.)
+    if (lo - 1 > i && lo < SP_DATA.length) {
       if (Math.abs(SP_DATA[lo-1].ts - targetTs) < Math.abs(SP_DATA[lo].ts - targetTs)) endIdx = lo - 1;
     }
     if (endIdx >= SP_DATA.length) endIdx = SP_DATA.length - 1;
@@ -239,12 +242,11 @@ function runAnalysis() {
   saveState();
 
   if (scenarios.length === 0) {
-    var years = (days / 365.25).toFixed(1);
     document.getElementById('warningTitle').textContent = 'Insufficient Data';
     document.getElementById('warningText').textContent = skippedNoCpi > 0
       ? 'No scenarios for this holding period have inflation data yet. Turn off "Adjust for Inflation" to see them.'
-      : 'No valid scenarios found for a ' + years + '-year holding period. ' +
-        'The dataset spans ~97 years (1928\u20132026), so holding periods must be shorter than the full range. Try a shorter period.';
+      : 'This holding period is longer than the data, which runs from ' + fmtDate(SP_DATA[0].date) + ' through ' +
+        fmtDate(SP_DATA[SP_DATA.length - 1].date) + '. Try a shorter period.';
     document.getElementById('warningCard').classList.add('visible');
     document.getElementById('results').classList.remove('visible');
     _lastReturns = null;
@@ -268,7 +270,8 @@ function displayResults(scenarios, days, skippedNoCpi) {
   var sum = 0; for (var i = 0; i < n; i++) sum += returns[i];
   var mean = sum / n;
   var median = n % 2 === 0 ? (returns[n/2-1] + returns[n/2]) / 2 : returns[Math.floor(n/2)];
-  var positiveCount = 0; for (var i = 0; i < n; i++) if (returns[i] > 0) positiveCount++;
+  // A return of exactly zero counts as positive, as the help text says.
+  var positiveCount = 0; for (var i = 0; i < n; i++) if (returns[i] >= 0) positiveCount++;
   var negativeCount = n - positiveCount;
   var pctPositive = (positiveCount / n) * 100;
   var pctNegative = (negativeCount / n) * 100;
@@ -279,10 +282,13 @@ function displayResults(scenarios, days, skippedNoCpi) {
     if (scenarios[i].ret < worstScenario.ret) worstScenario = scenarios[i];
   }
 
-  var periodLabel;
-  if (days < 30) periodLabel = days + '-Day';
-  else if (days < 365) periodLabel = Math.round(days / 30) + '-Month';
-  else periodLabel = (days / 365).toFixed(1).replace('.0', '') + '-Year';
+  // Name the period the way it was typed: "45-Day", "6-Week", "2.5-Year".
+  var typedValue = parseFloat(document.getElementById('daysInput').value);
+  var unitNames = { days: 'Day', weeks: 'Week', months: 'Month', years: 'Year' };
+  // In days the analysis uses whole days, so the title shows the whole number it used.
+  var periodLabel = (currentUnit === 'days' || !unitNames[currentUnit])
+    ? days.toLocaleString() + '-Day'
+    : typedValue.toLocaleString(undefined, { maximumFractionDigits: typedValue < 1 ? 4 : 2 }) + '-' + unitNames[currentUnit];
 
   var useDividends = document.getElementById('dividendToggle').checked;
   var useInflation = document.getElementById('inflationToggle').checked;
@@ -292,7 +298,7 @@ function displayResults(scenarios, days, skippedNoCpi) {
   else if (useInflation) suffix = ' (Inflation-Adjusted)';
   else suffix = ' (Price Only)';
   document.getElementById('resultsTitle').textContent = periodLabel + ' Holding Period Analysis' + suffix;
-  var countText = n.toLocaleString() + ' scenarios analyzed (' + fmtDate(scenarios[0].startDate) + ' \u2013 ' + fmtDate(scenarios[scenarios.length-1].endDate) + ')';
+  var countText = n.toLocaleString() + (n === 1 ? ' scenario' : ' scenarios') + ' analyzed (' + fmtDate(scenarios[0].startDate) + ' \u2013 ' + fmtDate(scenarios[scenarios.length-1].endDate) + ')';
   if (skippedNoCpi > 0) {
     countText += '. ' + skippedNoCpi.toLocaleString() + (skippedNoCpi === 1 ? ' scenario' : ' scenarios') +
       ' left out (no inflation data for their dates yet).';
@@ -352,17 +358,27 @@ function displayResults(scenarios, days, skippedNoCpi) {
   document.getElementById('winCount').textContent = positiveCount.toLocaleString() + ' positive';
   document.getElementById('lossCount').textContent = negativeCount.toLocaleString() + ' negative';
 
+  // The two figures under Best and Worst. With dividends on they are total return index
+  // levels, not prices. With inflation on they are still the unadjusted figures.
+  function priceLine(s) {
+    var f = function(v) { return v.toLocaleString(undefined, {minimumFractionDigits:2, maximumFractionDigits:2}); };
+    var text = useDividends
+      ? 'Total return index: ' + f(s.startPrice) + ' \u2192 ' + f(s.endPrice)
+      : '$' + f(s.startPrice) + ' \u2192 $' + f(s.endPrice);
+    return useInflation ? text + ' (before inflation)' : text;
+  }
+
   var bestEl = document.getElementById('bestReturn');
   bestEl.textContent = fmt(bestScenario.ret);
   bestEl.className = 'extreme-return ' + cls(bestScenario.ret);
   document.getElementById('bestDates').textContent = fmtDate(bestScenario.startDate) + ' \u2192 ' + fmtDate(bestScenario.endDate);
-  document.getElementById('bestPrices').textContent = '$' + bestScenario.startPrice.toLocaleString(undefined, {minimumFractionDigits:2, maximumFractionDigits:2}) + ' \u2192 $' + bestScenario.endPrice.toLocaleString(undefined, {minimumFractionDigits:2, maximumFractionDigits:2});
+  document.getElementById('bestPrices').textContent = priceLine(bestScenario);
 
   var worstEl = document.getElementById('worstReturn');
   worstEl.textContent = fmt(worstScenario.ret);
   worstEl.className = 'extreme-return ' + cls(worstScenario.ret);
   document.getElementById('worstDates').textContent = fmtDate(worstScenario.startDate) + ' \u2192 ' + fmtDate(worstScenario.endDate);
-  document.getElementById('worstPrices').textContent = '$' + worstScenario.startPrice.toLocaleString(undefined, {minimumFractionDigits:2, maximumFractionDigits:2}) + ' \u2192 $' + worstScenario.endPrice.toLocaleString(undefined, {minimumFractionDigits:2, maximumFractionDigits:2});
+  document.getElementById('worstPrices').textContent = priceLine(worstScenario);
 
   // === INFLATION CARD ===
   var inflationGrid = document.getElementById('inflationGrid');
@@ -401,9 +417,9 @@ function displayResults(scenarios, days, skippedNoCpi) {
   for (var p = 0; p < percentiles.length; p++) {
     var pct = percentiles[p];
     var idx = Math.min(Math.floor((pct / 100) * n), n - 1);
-    var val = returns[idx];
+    var val = pct === 50 ? median : returns[idx]; // the 50th percentile is the median shown above
     var tr = document.createElement('tr');
-    tr.innerHTML = '<td>' + pct + 'th percentile</td><td class="' + cls(val) + '">' + fmt(val) + '</td>';
+    tr.innerHTML = '<td>' + ordinal(pct) + ' percentile</td><td class="' + cls(val) + '">' + fmt(val) + '</td>';
     tbody.appendChild(tr);
   }
 
@@ -423,7 +439,9 @@ function displayResults(scenarios, days, skippedNoCpi) {
   if (cagrs.length > 0) {
     var cagrMin = Math.floor(cagrs[0]);
     var cagrMax = Math.ceil(cagrs[cagrs.length - 1]);
-    var absMax = Math.max(Math.abs(cagrMin), Math.abs(cagrMax));
+    // Annualizing a short period gives enormous figures (tens of thousands of percent for
+    // one month), which made the slider useless there. 100% a year either way is plenty.
+    var absMax = Math.min(Math.max(Math.abs(cagrMin), Math.abs(cagrMax)), 100);
     slider.min = -absMax;
     slider.max = absMax;
   }
@@ -561,14 +579,14 @@ function drawHistogram(returns) {
   for (var s = 0; s < niceSteps.length; s++) {
     if (niceSteps[s] * mag >= labelInterval) { niceLabelStep = niceSteps[s] * mag; break; }
   }
-  // Draw labels from 0% outward in both directions (skip 0% itself — yellow label handles it)
+  // Draw labels from 0% outward in both directions (skip 0% itself: the yellow label handles it)
   for (var v = -niceLabelStep; v >= min; v -= niceLabelStep) {
     var lx = padLeft + ((v - min) / range) * chartW;
-    if (lx >= padLeft - 5 && lx <= W - padRight + 5) ctx.fillText(v.toFixed(0) + '%', lx, padTop + chartH + 16);
+    if (lx >= padLeft - 5 && lx <= W - padRight + 5) ctx.fillText(v.toLocaleString(undefined, {maximumFractionDigits: 0}) + '%', lx, padTop + chartH + 16);
   }
   for (var v = niceLabelStep; v <= max; v += niceLabelStep) {
     var lx = padLeft + ((v - min) / range) * chartW;
-    if (lx >= padLeft - 5 && lx <= W - padRight + 5) ctx.fillText(v.toFixed(0) + '%', lx, padTop + chartH + 16);
+    if (lx >= padLeft - 5 && lx <= W - padRight + 5) ctx.fillText(v.toLocaleString(undefined, {maximumFractionDigits: 0}) + '%', lx, padTop + chartH + 16);
   }
 
   ctx.fillStyle = '#8b8fa3'; ctx.font = '11px -apple-system, sans-serif'; ctx.textAlign = 'center';
@@ -629,7 +647,7 @@ function drawHistogram(returns) {
       ctx.setTransform(1, 0, 0, 1, 0, 0);
       ctx.save();
       ctx.scale(dpr, dpr);
-      // Dim each bar individually (skip the hovered one) — preserves grid/axes
+      // Dim each bar individually (skip the hovered one), which preserves grid/axes
       for (var b = 0; b < m.binCount; b++) {
         if (b === binIdx) continue;
         var bH = (m.bins[b] / m.maxBin) * m.chartH;
@@ -655,8 +673,9 @@ function drawHistogram(returns) {
     var pct = ((count / m.totalCount) * 100).toFixed(1);
 
     tooltip.innerHTML =
-      '<strong>' + lo.toFixed(1) + '% to ' + hi.toFixed(1) + '%</strong><br>' +
-      count.toLocaleString() + ' scenarios (' + pct + '%)';
+      '<strong>' + lo.toLocaleString(undefined, {minimumFractionDigits: 1, maximumFractionDigits: 1}) + '% to ' +
+      hi.toLocaleString(undefined, {minimumFractionDigits: 1, maximumFractionDigits: 1}) + '%</strong><br>' +
+      count.toLocaleString() + (count === 1 ? ' scenario' : ' scenarios') + ' (' + pct + '%)';
     tooltip.classList.add('visible');
 
     // Position tooltip centered above the hovered bar
@@ -678,6 +697,12 @@ function drawHistogram(returns) {
 })();
 
 // === UI HELPERS ===
+// A converted holding period for the box: short, but never rounded down to 0
+// (1 day is "0.0027" years, not "0").
+function tidyNumber(x, decimals) {
+  return String(parseFloat(x >= 1 ? x.toFixed(decimals) : x.toPrecision(2)));
+}
+
 function setUnit(unit) {
   var oldDays = getCalendarDays();
   currentUnit = unit;
@@ -687,9 +712,9 @@ function setUnit(unit) {
   });
   if (oldDays > 0) {
     var newVal;
-    if (unit === 'weeks') newVal = (oldDays / 7).toFixed(1).replace(/\.0$/, '');
-    else if (unit === 'months') newVal = (oldDays / 30.44).toFixed(1).replace(/\.0$/, '');
-    else if (unit === 'years') newVal = (oldDays / 365.25).toFixed(2).replace(/\.?0+$/, '');
+    if (unit === 'weeks') newVal = tidyNumber(oldDays / 7, 1);
+    else if (unit === 'months') newVal = tidyNumber(oldDays / 30.44, 1);
+    else if (unit === 'years') newVal = tidyNumber(oldDays / 365.25, 2);
     else newVal = oldDays;
     document.getElementById('daysInput').value = newVal;
   }
@@ -726,6 +751,7 @@ window.addEventListener('resize', function() {
     cancelAnimationFrame(_resizeRaf);
     _resizeRaf = requestAnimationFrame(function() {
       drawHistogram(_lastReturns);
+      updateThreshold(); // keeps the slider's value label over the thumb
     });
   }
 });
@@ -796,7 +822,7 @@ function coversHistory(fetched, current) {
     fetched.length >= Math.floor(current.length * 0.99);
 }
 
-// Same sentence as the one written at page load (see "Header description" above).
+// The header sentence. Written at page load and again after a data refresh.
 function updateHeaderDesc() {
   var first = SP_PRICE[0], last = SP_PRICE[SP_PRICE.length - 1];
   var years = Math.round((last.ts - first.ts) / (365.25 * 86400000));
@@ -862,12 +888,6 @@ function refreshData() {
       if (cpiChanged) CPI_LOOKUP = newCpi;
       updateHeaderDesc();
       runAnalysis();
-      if (getCalendarDays() < 1) {
-        // No holding period is entered, so nothing was recomputed:
-        // do not leave results from the old data on screen.
-        document.getElementById('results').classList.remove('visible');
-        _lastReturns = null;
-      }
     }
 
     var through = fmtDate(SP_PRICE[SP_PRICE.length - 1].date);

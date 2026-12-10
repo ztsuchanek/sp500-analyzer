@@ -1,0 +1,3 @@
+# Store and check out every text file with LF line endings, on every machine,
+# so a rebuild on Windows and a rebuild on GitHub give the same bytes.
+* text=auto eol=lf
